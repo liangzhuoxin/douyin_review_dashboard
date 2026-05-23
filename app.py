@@ -554,8 +554,7 @@ def refund_mask_from_orders(df: pd.DataFrame) -> pd.Series:
 def closed_cancel_mask_from_orders(df: pd.DataFrame) -> pd.Series:
     status = status_text(df["order_status"])
     aftersale = status_text(df["aftersale_status"])
-    shipped_dt = clean_datetime_series(df["shipped_at"])
-    return status.str.contains("已关闭", na=False) & aftersale.isin(["", "-", "nan", "None"]) & shipped_dt.isna()
+    return status.str.contains("已关闭", na=False) & aftersale.isin(["", "-", "nan", "None"])
 
 
 def import_order_file(path_or_file: Any, source_name: str) -> int:
@@ -739,21 +738,6 @@ def order_profit_model(orders: pd.DataFrame, ad_spend: float, ad_start: pd.Times
     period_end_inclusive = period_end + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
     aligned = orders[(orders["paid_dt"] >= period_start) & (orders["paid_dt"] <= period_end_inclusive)].copy()
 
-    mature_cutoff = order_max - pd.Timedelta(days=10)
-    mature_orders = orders[orders["paid_dt"] <= mature_cutoff].copy()
-    if mature_orders.empty:
-        mature_orders = orders.copy()
-
-    qty_all_mature = mature_orders["quantity"].fillna(1).clip(lower=0).sum()
-    mature_refund_mask = refund_mask_from_orders(mature_orders)
-    mature_cancel_mask = closed_cancel_mask_from_orders(mature_orders)
-    qty_refund_mature = mature_orders.loc[mature_refund_mask, "quantity"].fillna(1).clip(lower=0).sum()
-    qty_loss_mature = mature_orders.loc[mature_refund_mask | mature_cancel_mask, "quantity"].fillna(1).clip(lower=0).sum()
-    mature_refund_rate = float(qty_refund_mature / qty_all_mature) if qty_all_mature else 0.0
-    mature_refund_rate = min(max(mature_refund_rate, 0), 0.95)
-    mature_loss_rate = float(qty_loss_mature / qty_all_mature) if qty_all_mature else mature_refund_rate
-    mature_loss_rate = min(max(mature_loss_rate, 0), 0.95)
-
     if aligned.empty:
         return {
             "has_orders": True,
@@ -762,9 +746,9 @@ def order_profit_model(orders: pd.DataFrame, ad_spend: float, ad_start: pd.Times
             "order_max": order_max,
             "period_start": period_start,
             "period_end": period_end,
-            "mature_cutoff": mature_cutoff,
-            "mature_refund_rate": mature_refund_rate,
-            "mature_loss_rate": mature_loss_rate,
+            "refund_rate": 0.0,
+            "loss_rate": 0.0,
+            "uses_estimation": False,
         }
 
     products = product_df()
@@ -773,11 +757,24 @@ def order_profit_model(orders: pd.DataFrame, ad_spend: float, ad_start: pd.Times
     refund_mask = refund_mask_from_orders(aligned)
     closed_cancel_mask = closed_cancel_mask_from_orders(aligned)
     loss_mask = refund_mask | closed_cancel_mask
-    recent_mask = aligned["paid_dt"] > mature_cutoff
-    mature_period_mask = aligned["paid_dt"] <= mature_cutoff
-    recent_not_refund = recent_mask & ~loss_mask
-    mature_completed_kept = mature_period_mask & completed_mask & ~refund_mask
-    mature_not_closed = mature_period_mask & ~completed_mask & ~loss_mask
+    status = status_text(aligned["order_status"])
+    aftersale = status_text(aligned["aftersale_status"])
+    pending_status_mask = status.str.contains("待支付|待发货|待收货|待确认|待成团|待处理", na=False)
+    pending_aftersale_mask = aftersale.str.contains("售后中|待审核|待买家处理|待商家处理", na=False)
+    uncertain_mask = (pending_status_mask | pending_aftersale_mask) & ~loss_mask
+    confirmed_kept_mask = ~loss_mask & ~uncertain_mask
+    settled_mask = confirmed_kept_mask | loss_mask
+
+    qty_all = aligned["quantity"].fillna(1).clip(lower=0).sum()
+    qty_refund = aligned.loc[refund_mask, "quantity"].fillna(1).clip(lower=0).sum()
+    refund_rate = float(qty_refund / qty_all) if qty_all else 0.0
+    refund_rate = min(max(refund_rate, 0), 0.95)
+
+    settled_qty = aligned.loc[settled_mask, "quantity"].fillna(1).clip(lower=0).sum()
+    settled_loss_qty = aligned.loc[loss_mask, "quantity"].fillna(1).clip(lower=0).sum()
+    loss_rate = float(settled_loss_qty / settled_qty) if settled_qty else refund_rate
+    loss_rate = min(max(loss_rate, 0), 0.95)
+    uses_estimation = bool(aligned.loc[uncertain_mask, "quantity"].fillna(1).clip(lower=0).sum() > 0)
 
     shipped_cost = 0.0
     insurance_cost = 0.0
@@ -790,16 +787,16 @@ def order_profit_model(orders: pd.DataFrame, ad_spend: float, ad_start: pd.Times
         qty = float(row.get("quantity") or 1)
         income = float(row.get("merchant_income") or row.get("payable_amount") or 0)
         is_shipped = bool(shipped_mask.loc[row.name])
-        is_mature_kept = bool(mature_completed_kept.loc[row.name])
-        is_recent_kept_estimate = bool(recent_not_refund.loc[row.name])
+        is_confirmed_kept = bool(confirmed_kept_mask.loc[row.name])
+        is_uncertain = bool(uncertain_mask.loc[row.name])
         if is_shipped:
             shipped_cost += qty * float(product.get("shipping_fee") or 0)
             insurance_cost += qty * float(product.get("freight_insurance") or 0)
         keep_ratio = 0.0
-        if is_mature_kept:
+        if is_confirmed_kept:
             keep_ratio = 1.0
-        elif is_recent_kept_estimate:
-            keep_ratio = 1.0 - mature_loss_rate
+        elif is_uncertain:
+            keep_ratio = 1.0 - loss_rate
         if keep_ratio > 0:
             estimated_sales += income * keep_ratio
             product_cost += qty * keep_ratio * float(product.get("product_cost") or 0)
@@ -809,11 +806,10 @@ def order_profit_model(orders: pd.DataFrame, ad_spend: float, ad_start: pd.Times
     shipped_qty = aligned.loc[shipped_mask, "quantity"].fillna(1).clip(lower=0).sum()
     actual_refund_qty = aligned.loc[refund_mask, "quantity"].fillna(1).clip(lower=0).sum()
     closed_cancel_qty = aligned.loc[closed_cancel_mask, "quantity"].fillna(1).clip(lower=0).sum()
-    recent_uncertain_qty = aligned.loc[recent_not_refund, "quantity"].fillna(1).clip(lower=0).sum()
-    estimated_recent_refund_qty = recent_uncertain_qty * mature_loss_rate
-    estimated_recent_kept_qty = recent_uncertain_qty - estimated_recent_refund_qty
-    mature_kept_qty = aligned.loc[mature_completed_kept, "quantity"].fillna(1).clip(lower=0).sum()
-    mature_unsettled_qty = aligned.loc[mature_not_closed, "quantity"].fillna(1).clip(lower=0).sum()
+    uncertain_qty = aligned.loc[uncertain_mask, "quantity"].fillna(1).clip(lower=0).sum()
+    estimated_uncertain_refund_qty = uncertain_qty * loss_rate
+    estimated_uncertain_kept_qty = uncertain_qty - estimated_uncertain_refund_qty
+    confirmed_kept_qty = aligned.loc[confirmed_kept_mask, "quantity"].fillna(1).clip(lower=0).sum()
     profit = estimated_sales - shipped_cost - insurance_cost - platform_fee - product_cost - ad_spend
 
     return {
@@ -823,18 +819,17 @@ def order_profit_model(orders: pd.DataFrame, ad_spend: float, ad_start: pd.Times
         "order_max": order_max,
         "period_start": period_start,
         "period_end": period_end,
-        "mature_cutoff": mature_cutoff,
-        "mature_refund_rate": mature_refund_rate,
-        "mature_loss_rate": mature_loss_rate,
+        "refund_rate": refund_rate,
+        "loss_rate": loss_rate,
+        "uses_estimation": uses_estimation,
         "paid_qty": float(paid_qty),
         "shipped_qty": float(shipped_qty),
         "actual_refund_qty": float(actual_refund_qty),
         "closed_cancel_qty": float(closed_cancel_qty),
-        "recent_uncertain_qty": float(recent_uncertain_qty),
-        "estimated_recent_refund_qty": float(estimated_recent_refund_qty),
-        "estimated_recent_kept_qty": float(estimated_recent_kept_qty),
-        "mature_kept_qty": float(mature_kept_qty),
-        "mature_unsettled_qty": float(mature_unsettled_qty),
+        "uncertain_qty": float(uncertain_qty),
+        "estimated_uncertain_refund_qty": float(estimated_uncertain_refund_qty),
+        "estimated_uncertain_kept_qty": float(estimated_uncertain_kept_qty),
+        "confirmed_kept_qty": float(confirmed_kept_qty),
         "estimated_sales": float(estimated_sales),
         "shipping_cost": float(shipped_cost),
         "insurance_cost": float(insurance_cost),
@@ -848,46 +843,61 @@ def order_profit_model(orders: pd.DataFrame, ad_spend: float, ad_start: pd.Times
 
 def render_profit_model(model: dict[str, Any]) -> None:
     if model.get("has_orders") and not model.get("aligned_empty"):
+        uses_estimation = bool(model.get("uses_estimation"))
         st.markdown("**订单利润测算结果**")
-        st.caption(
+        caption = (
             f"测算周期：{model['period_start'].date()} 至 {model['period_end'].date()}；"
-            f"订单数据周期：{model['order_min'].date()} 至 {model['order_max'].date()}；"
-            f"成熟期截止：{model['mature_cutoff'].date()}。"
+            f"订单数据周期：{model['order_min'].date()} 至 {model['order_max'].date()}。"
         )
+        if uses_estimation:
+            caption += "存在状态未确定订单，系统按已确定订单的未成交率做预估。"
+        else:
+            caption += "订单状态已确定，系统按实际订单数据计算，不做成熟期预估。"
+        st.caption(caption)
         p1, p2, p3, p4 = st.columns(4)
-        p1.metric("预估最终销售额", f"{model['estimated_sales']:,.2f}")
+        sales_label = "预估最终销售额" if uses_estimation else "实际成交销售额"
+        profit_label = "预估真实利润" if uses_estimation else "实际真实利润"
+        p1.metric(sales_label, f"{model['estimated_sales']:,.2f}")
         p2.metric("推广费用", f"{model['ad_spend']:,.2f}")
-        p3.metric("预估真实利润", f"{model['profit']:,.2f}")
-        p4.metric("成熟期退货率", f"{model['mature_refund_rate']:.1%}")
+        p3.metric(profit_label, f"{model['profit']:,.2f}")
+        p4.metric("实际退货率", f"{model['refund_rate']:.1%}")
 
         q1, q2, q3, q4, q5 = st.columns(5)
         q1.metric("周期支付件数", f"{model['paid_qty']:,.0f}")
         q2.metric("已发出件数", f"{model['shipped_qty']:,.0f}", help="只要发货，就计快递费和运费险。")
-        q3.metric("已确认成交件数", f"{model['mature_kept_qty']:,.1f}")
-        q4.metric("近10天未确定件数", f"{model['recent_uncertain_qty']:,.1f}")
-        q5.metric("预估近10天成交件数", f"{model['estimated_recent_kept_qty']:,.1f}")
-        st.caption(
-            f"成熟期未成交率：{model['mature_loss_rate']:.1%}，用于预估最近10天最终成交。"
-            f"其中周期内已识别退款/退货 {model['actual_refund_qty']:.0f} 件，关闭未发货 {model['closed_cancel_qty']:.0f} 件。"
-        )
+        q3.metric("已确认成交件数", f"{model['confirmed_kept_qty']:,.1f}")
+        if uses_estimation:
+            q4.metric("状态未确定件数", f"{model['uncertain_qty']:,.1f}")
+            q5.metric("预估未确定成交件数", f"{model['estimated_uncertain_kept_qty']:,.1f}")
+            st.caption(
+                f"已确定订单未成交率：{model['loss_rate']:.1%}，仅用于预估状态未确定订单。"
+                f"其中周期内已识别退款/退货 {model['actual_refund_qty']:.0f} 件，关闭未发货 {model['closed_cancel_qty']:.0f} 件。"
+            )
+        else:
+            q4.metric("退款/退货件数", f"{model['actual_refund_qty']:,.0f}")
+            q5.metric("关闭未发货件数", f"{model['closed_cancel_qty']:,.0f}")
+            st.caption(
+                f"周期内已识别退款/退货 {model['actual_refund_qty']:.0f} 件，关闭未发货 {model['closed_cancel_qty']:.0f} 件；"
+                "没有状态未确定订单，因此不启用成熟期或近10天预估。"
+            )
 
         cost_rows = pd.DataFrame(
             [
                 {"项目": "发货快递费", "计算口径": "已发出件数 × 快递费/单", "金额": model["shipping_cost"]},
                 {"项目": "运费险", "计算口径": "已发出件数 × 运费险/单", "金额": model["insurance_cost"]},
-                {"项目": "商品成本", "计算口径": "预估最终成交件数 × 单件成本", "金额": model["product_cost"]},
-                {"项目": "平台扣点", "计算口径": "预估最终销售额 × 平台扣点", "金额": model["platform_fee"]},
+                {"项目": "商品成本", "计算口径": "最终成交件数 × 单件成本", "金额": model["product_cost"]},
+                {"项目": "平台扣点", "计算口径": f"{sales_label} × 平台扣点", "金额": model["platform_fee"]},
                 {"项目": "推广费用", "计算口径": "手填推广费或素材表周期消耗", "金额": model["ad_spend"]},
-                {"项目": "预估真实利润", "计算口径": "预估最终销售额 - 以上成本", "金额": model["profit"]},
+                {"项目": profit_label, "计算口径": f"{sales_label} - 以上成本", "金额": model["profit"]},
             ]
         )
         st.dataframe(cost_rows, width="stretch", hide_index=True)
-        st.info(
-            "最近10天订单售后状态还不稳定，系统按成熟期数据预估最终成交；"
-            "成熟期退货率只统计售后退款/退货；用于成交预估的是成熟期未成交率（退款/退货 + 关闭未发货）。"
-        )
-        if model["mature_unsettled_qty"] > 0:
-            st.warning(f"成熟期内仍有 {model['mature_unsettled_qty']:.0f} 件未完成且未退款，当前未计入最终销售额，建议核查订单状态。")
+        if uses_estimation:
+            st.info(
+                "只有状态未确定订单会进入预估；已完成、退款/退货、关闭未发货等确定状态订单都按实际数据计算。"
+            )
+        else:
+            st.info("本次订单表均按确定状态处理，测算结果来自实际订单数据，没有成熟期截止或最近10天预估。")
     elif model.get("aligned_empty"):
         st.warning(
             f"订单表存在，但没有匹配测算周期 {model['period_start'].date()} 至 {model['period_end'].date()} 的订单。"
