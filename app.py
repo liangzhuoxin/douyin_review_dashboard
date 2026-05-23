@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import re
+import html
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -108,7 +109,18 @@ def init_db() -> None:
                 kind text not null,
                 source_name text not null,
                 imported_at text not null,
-                row_count integer default 0
+                row_count integer default 0,
+                batch_id integer
+            );
+
+            create table if not exists analysis_batches (
+                id integer primary key autoincrement,
+                batch_name text not null,
+                created_at text not null,
+                material_import_id integer,
+                control_import_id integer,
+                order_import_id integer,
+                note text default ''
             );
 
             create table if not exists app_settings (
@@ -220,6 +232,9 @@ def init_db() -> None:
             );
             """
         )
+        import_columns = {row["name"] for row in conn.execute("pragma table_info(imports)").fetchall()}
+        if "batch_id" not in import_columns:
+            conn.execute("alter table imports add column batch_id integer")
         count = conn.execute("select count(*) from products").fetchone()[0]
         if count == 0:
             conn.execute(
@@ -232,6 +247,23 @@ def init_db() -> None:
                 """,
                 ("冰丝通勤裤", "默认SKU", 159, 126, 55, 6, 0, 0.05, 0, 0.12, 4, "老板/运营"),
             )
+        orphan_imports = conn.execute(
+            "select id, kind, source_name, imported_at from imports where batch_id is null order by id asc"
+        ).fetchall()
+        for item in orphan_imports:
+            cur = conn.execute(
+                "insert into analysis_batches(batch_name, created_at, note) values (?, ?, ?)",
+                (f"历史导入 #{item['id']}｜{item['source_name']}", item["imported_at"], "由旧版单文件导入自动补齐"),
+            )
+            batch_id = int(cur.lastrowid)
+            column = {
+                "material": "material_import_id",
+                "control": "control_import_id",
+                "order": "order_import_id",
+            }.get(item["kind"])
+            if column:
+                conn.execute(f"update analysis_batches set {column}=? where id=?", (int(item["id"]), batch_id))
+            conn.execute("update imports set batch_id=? where id=?", (batch_id, int(item["id"])))
 
 
 def read_table(sql: str, params: tuple[Any, ...] = ()) -> pd.DataFrame:
@@ -256,6 +288,260 @@ def set_setting(key: str, value: Any) -> None:
             "insert into app_settings(key, value) values (?, ?) on conflict(key) do update set value=excluded.value",
             (key, str(value)),
         )
+
+
+def inject_global_style() -> None:
+    st.markdown(
+        """
+        <style>
+        :root {
+            --ink: #152033;
+            --muted: #667085;
+            --panel: #ffffff;
+            --panel-soft: #f6f8fb;
+            --line: #dfe5ee;
+            --navy: #111827;
+            --teal: #0f766e;
+            --gold: #b7791f;
+            --rose: #be123c;
+            --blue: #2563eb;
+        }
+        [data-testid="stMetric"] {
+            min-height: 96px;
+        }
+        [data-testid="stMetricLabel"] p {
+            white-space: normal !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+            line-height: 1.2;
+        }
+        [data-testid="stMetricValue"] {
+            white-space: normal !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+            line-height: 1.05;
+        }
+        [data-testid="stMetricValue"] div {
+            white-space: normal !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+            line-height: 1.05;
+            font-size: clamp(1.35rem, 2.2vw, 2.25rem);
+        }
+        .boss-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+            gap: 12px;
+            margin: 10px 0 16px;
+        }
+        .boss-card {
+            border: 1px solid rgba(255,255,255,.12);
+            background:
+                linear-gradient(135deg, rgba(17,24,39,.98), rgba(21,32,51,.94)),
+                radial-gradient(circle at top right, rgba(20,184,166,.16), transparent 42%);
+            color: #f8fafc;
+            border-radius: 8px;
+            padding: 16px 16px 14px;
+            box-shadow: 0 14px 34px rgba(15, 23, 42, .14);
+            min-height: 124px;
+        }
+        .boss-card .label {
+            color: #b6c2d2;
+            font-size: 13px;
+            margin-bottom: 8px;
+        }
+        .boss-card .value {
+            font-size: 28px;
+            line-height: 1.05;
+            font-weight: 760;
+            overflow-wrap: anywhere;
+        }
+        .boss-card .hint {
+            color: #d7dee8;
+            margin-top: 10px;
+            font-size: 12px;
+        }
+        .accent-teal { border-top: 3px solid #14b8a6; }
+        .accent-gold { border-top: 3px solid #f59e0b; }
+        .accent-rose { border-top: 3px solid #fb7185; }
+        .accent-blue { border-top: 3px solid #60a5fa; }
+        .ops-band {
+            border: 1px solid var(--line);
+            background: linear-gradient(135deg, #ffffff, #f7fafc);
+            border-radius: 8px;
+            padding: 14px 16px;
+            margin: 12px 0;
+        }
+        .ops-title {
+            font-weight: 760;
+            color: var(--ink);
+            margin-bottom: 8px;
+        }
+        .ops-note {
+            color: var(--muted);
+            font-size: 13px;
+            line-height: 1.55;
+        }
+        .period-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+            gap: 12px;
+            margin: 8px 0 12px;
+        }
+        .period-card {
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 12px 14px;
+            background: #fff;
+        }
+        .period-card .label { color: var(--muted); font-size: 13px; margin-bottom: 6px; }
+        .period-card .value { color: var(--ink); font-size: 20px; font-weight: 720; overflow-wrap: anywhere; }
+        .owner-block {
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 14px;
+            background: #fff;
+            margin: 12px 0;
+        }
+        .owner-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            border-bottom: 1px solid #eef2f7;
+            padding-bottom: 10px;
+            margin-bottom: 10px;
+        }
+        .owner-name { font-size: 18px; font-weight: 760; color: var(--ink); }
+        .owner-count { color: var(--muted); font-size: 13px; }
+        .task-card {
+            border: 1px solid #e5e7eb;
+            border-left: 5px solid #64748b;
+            padding: 10px 12px;
+            margin: 8px 0;
+            background: #fbfcfe;
+            border-radius: 8px;
+        }
+        .task追投 {border-left-color: #16a34a;}
+        .task停止追投 {border-left-color: #dc2626;}
+        .task重剪 {border-left-color: #2563eb;}
+        .task素材池处理 {border-left-color: #9333ea;}
+        .task预算调整 {border-left-color: #ca8a04;}
+        .badge {display:inline-block; padding:2px 8px; border-radius: 999px; font-size:12px; margin-right:6px; color:#111827; background:#e5e7eb;}
+        .badge-wait {background:#fee2e2; color:#991b1b;}
+        .badge-doing {background:#dbeafe; color:#1e40af;}
+        .badge-done {background:#dcfce7; color:#166534;}
+        .badge-review {background:#fef3c7; color:#92400e;}
+        .task-title {font-weight:720; font-size:15px; margin-bottom:6px; overflow-wrap:anywhere;}
+        .task-meta {color:#4b5563; font-size:13px; overflow-wrap:anywhere;}
+        .wechat-preview {
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 14px;
+            background: #f8fafc;
+            white-space: pre-wrap;
+            font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+            font-size: 13px;
+            line-height: 1.55;
+        }
+        @media (max-width: 900px) {
+            .boss-grid, .period-grid {
+                grid-template-columns: 1fr;
+            }
+            .boss-card .value {
+                font-size: 24px;
+            }
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def fmt_money(value: Any) -> str:
+    return f"¥{float(value or 0):,.0f}"
+
+
+def fmt_number(value: Any, digits: int = 0) -> str:
+    return f"{float(value or 0):,.{digits}f}"
+
+
+def fmt_pct(value: Any) -> str:
+    return f"{float(value or 0):.1%}"
+
+
+def safe_text(value: Any) -> str:
+    return html.escape(str(value or ""))
+
+
+def render_period_cards(items: list[tuple[str, str, str]]) -> None:
+    cards = []
+    for label, value, hint in items:
+        cards.append(
+            f"<div class='period-card'>"
+            f"<div class='label'>{safe_text(label)}</div>"
+            f"<div class='value'>{safe_text(value)}</div>"
+            f"<div class='ops-note'>{safe_text(hint)}</div>"
+            f"</div>"
+        )
+    st.markdown(f"<div class='period-grid'>{''.join(cards)}</div>", unsafe_allow_html=True)
+
+
+def render_boss_cards(items: list[dict[str, str]]) -> None:
+    cards = []
+    for item in items:
+        accent = item.get("accent", "accent-blue")
+        cards.append(
+            f"<div class='boss-card {accent}'>"
+            f"<div class='label'>{safe_text(item.get('label'))}</div>"
+            f"<div class='value'>{safe_text(item.get('value'))}</div>"
+            f"<div class='hint'>{safe_text(item.get('hint'))}</div>"
+            f"</div>"
+        )
+    st.markdown(f"<div class='boss-grid'>{''.join(cards)}</div>", unsafe_allow_html=True)
+
+
+def create_analysis_batch(batch_name: str, note: str = "") -> int:
+    now = datetime.now().isoformat(timespec="seconds")
+    name = batch_name.strip() or f"分析批次 {now}"
+    with connect() as conn:
+        cur = conn.execute(
+            "insert into analysis_batches(batch_name, created_at, note) values (?, ?, ?)",
+            (name, now, note.strip()),
+        )
+        return int(cur.lastrowid)
+
+
+def latest_analysis_batch() -> dict[str, Any] | None:
+    df = read_table("select * from analysis_batches order by created_at desc, id desc limit 1")
+    if df.empty:
+        return None
+    return df.iloc[0].to_dict()
+
+
+def analysis_batches(limit: int = 20) -> pd.DataFrame:
+    return read_table(
+        """
+        select
+            b.id as batch_id,
+            b.batch_name,
+            b.created_at,
+            mi.source_name as material_file,
+            mi.row_count as material_rows,
+            ci.source_name as control_file,
+            ci.row_count as control_rows,
+            oi.source_name as order_file,
+            oi.row_count as order_rows,
+            b.note
+        from analysis_batches b
+        left join imports mi on mi.id = b.material_import_id
+        left join imports ci on ci.id = b.control_import_id
+        left join imports oi on oi.id = b.order_import_id
+        order by b.created_at desc, b.id desc
+        limit ?
+        """,
+        (limit,),
+    )
 
 
 def parse_number(value: Any) -> float | None:
@@ -424,7 +710,7 @@ def classify_materials(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def import_material_file(path_or_file: Any, source_name: str) -> int:
+def import_material_file(path_or_file: Any, source_name: str, batch_id: int | None = None) -> int:
     raw = read_excel_or_csv(path_or_file)
     df = normalize(raw, MATERIAL_ALIASES)
     for col in money_cols():
@@ -438,10 +724,12 @@ def import_material_file(path_or_file: Any, source_name: str) -> int:
     imported_at = datetime.now().isoformat(timespec="seconds")
     with connect() as conn:
         cur = conn.execute(
-            "insert into imports(kind, source_name, imported_at, row_count) values (?, ?, ?, ?)",
-            ("material", source_name, imported_at, len(df)),
+            "insert into imports(kind, source_name, imported_at, row_count, batch_id) values (?, ?, ?, ?, ?)",
+            ("material", source_name, imported_at, len(df), batch_id),
         )
         import_id = int(cur.lastrowid)
+        if batch_id is not None:
+            conn.execute("update analysis_batches set material_import_id=? where id=?", (import_id, batch_id))
         for _, row in df.iterrows():
             conn.execute(
                 """
@@ -488,7 +776,7 @@ def import_material_file(path_or_file: Any, source_name: str) -> int:
     return import_id
 
 
-def import_control_file(path_or_file: Any, source_name: str) -> int:
+def import_control_file(path_or_file: Any, source_name: str, batch_id: int | None = None) -> int:
     raw = read_excel_or_csv(path_or_file)
     df = normalize(raw, CONTROL_ALIASES)
     for col in control_number_cols():
@@ -497,10 +785,12 @@ def import_control_file(path_or_file: Any, source_name: str) -> int:
     imported_at = datetime.now().isoformat(timespec="seconds")
     with connect() as conn:
         cur = conn.execute(
-            "insert into imports(kind, source_name, imported_at, row_count) values (?, ?, ?, ?)",
-            ("control", source_name, imported_at, len(df)),
+            "insert into imports(kind, source_name, imported_at, row_count, batch_id) values (?, ?, ?, ?, ?)",
+            ("control", source_name, imported_at, len(df), batch_id),
         )
         import_id = int(cur.lastrowid)
+        if batch_id is not None:
+            conn.execute("update analysis_batches set control_import_id=? where id=?", (import_id, batch_id))
         for _, row in df.iterrows():
             conn.execute(
                 """
@@ -557,7 +847,7 @@ def closed_cancel_mask_from_orders(df: pd.DataFrame) -> pd.Series:
     return status.str.contains("已关闭", na=False) & aftersale.isin(["", "-", "nan", "None"])
 
 
-def import_order_file(path_or_file: Any, source_name: str) -> int:
+def import_order_file(path_or_file: Any, source_name: str, batch_id: int | None = None) -> int:
     raw = read_excel_or_csv(path_or_file)
     df = normalize(raw, ORDER_ALIASES)
     for col in order_number_cols():
@@ -572,10 +862,12 @@ def import_order_file(path_or_file: Any, source_name: str) -> int:
     imported_at = datetime.now().isoformat(timespec="seconds")
     with connect() as conn:
         cur = conn.execute(
-            "insert into imports(kind, source_name, imported_at, row_count) values (?, ?, ?, ?)",
-            ("order", source_name, imported_at, len(df)),
+            "insert into imports(kind, source_name, imported_at, row_count, batch_id) values (?, ?, ?, ?, ?)",
+            ("order", source_name, imported_at, len(df), batch_id),
         )
         import_id = int(cur.lastrowid)
+        if batch_id is not None:
+            conn.execute("update analysis_batches set order_import_id=? where id=?", (import_id, batch_id))
         for _, row in df.iterrows():
             product = infer_product(row.get("product_name"), products)
             refund = is_refund_order(row.get("order_status"), row.get("aftersale_status"))
@@ -622,7 +914,16 @@ def import_order_file(path_or_file: Any, source_name: str) -> int:
 
 
 def latest_material_import_id() -> int | None:
-    df = read_table("select id from imports where kind='material' order by imported_at desc, id desc limit 1")
+    df = read_table(
+        """
+        select i.id
+        from imports i
+        left join analysis_batches b on b.id = i.batch_id
+        where i.kind='material'
+        order by coalesce(b.created_at, i.imported_at) desc, i.id desc
+        limit 1
+        """
+    )
     return None if df.empty else int(df.iloc[0]["id"])
 
 
@@ -634,10 +935,68 @@ def latest_materials() -> pd.DataFrame:
 
 
 def latest_material_import() -> dict[str, Any] | None:
-    df = read_table("select * from imports where kind='material' order by imported_at desc, id desc limit 1")
+    df = read_table(
+        """
+        select i.*, b.batch_name
+        from imports i
+        left join analysis_batches b on b.id = i.batch_id
+        where i.kind='material'
+        order by coalesce(b.created_at, i.imported_at) desc, i.id desc
+        limit 1
+        """
+    )
     if df.empty:
         return None
     return df.iloc[0].to_dict()
+
+
+def latest_controls() -> pd.DataFrame:
+    df = read_table(
+        """
+        select i.id
+        from imports i
+        left join analysis_batches b on b.id = i.batch_id
+        where i.kind='control'
+        order by coalesce(b.created_at, i.imported_at) desc, i.id desc
+        limit 1
+        """
+    )
+    if df.empty:
+        return pd.DataFrame()
+    return read_table("select * from control_rows where import_id=? order by spend desc", (int(df.iloc[0]["id"]),))
+
+
+def all_materials() -> pd.DataFrame:
+    return read_table(
+        """
+        select m.*, i.batch_id, b.batch_name
+        from material_rows m
+        left join imports i on i.id = m.import_id
+        left join analysis_batches b on b.id = i.batch_id
+        order by m.imported_at desc, m.spend desc
+        """
+    )
+
+
+def material_history_summary(history: pd.DataFrame) -> pd.DataFrame:
+    if history.empty:
+        return pd.DataFrame()
+    grouped = history.groupby("material_id", dropna=False).agg(
+        material_name=("material_name", "last"),
+        appearances=("import_id", "nunique"),
+        first_seen=("imported_at", "min"),
+        last_seen=("imported_at", "max"),
+        total_spend=("spend", "sum"),
+        total_net_revenue=("net_revenue", "sum"),
+        total_orders=("net_orders", "sum"),
+        best_net_roi=("net_roi", "max"),
+        avg_refund_rate=("refund_rate", "mean"),
+        latest_layer=("layer", "last"),
+        latest_advice=("advice", "last"),
+        latest_task_type=("task_type", "last"),
+    ).reset_index()
+    grouped["history_net_roi"] = grouped["total_net_revenue"] / grouped["total_spend"].replace(0, pd.NA)
+    return grouped.sort_values(["total_spend", "total_net_revenue"], ascending=False)
 
 
 def latest_orders() -> pd.DataFrame:
@@ -844,7 +1203,7 @@ def order_profit_model(orders: pd.DataFrame, ad_spend: float, ad_start: pd.Times
 def render_profit_model(model: dict[str, Any]) -> None:
     if model.get("has_orders") and not model.get("aligned_empty"):
         uses_estimation = bool(model.get("uses_estimation"))
-        st.markdown("**订单利润测算结果**")
+        st.markdown("**老板核心经营指标**")
         caption = (
             f"测算周期：{model['period_start'].date()} 至 {model['period_end'].date()}；"
             f"订单数据周期：{model['order_min'].date()} 至 {model['order_max'].date()}。"
@@ -854,44 +1213,82 @@ def render_profit_model(model: dict[str, Any]) -> None:
         else:
             caption += "订单状态已确定，系统按实际订单数据计算，不做成熟期预估。"
         st.caption(caption)
-        p1, p2, p3, p4 = st.columns(4)
         sales_label = "预估最终销售额" if uses_estimation else "实际成交销售额"
         profit_label = "预估真实利润" if uses_estimation else "实际真实利润"
-        p1.metric(sales_label, f"{model['estimated_sales']:,.2f}")
-        p2.metric("推广费用", f"{model['ad_spend']:,.2f}")
-        p3.metric(profit_label, f"{model['profit']:,.2f}")
-        p4.metric("实际退货率", f"{model['refund_rate']:.1%}")
-
-        q1, q2, q3, q4, q5 = st.columns(5)
-        q1.metric("周期支付件数", f"{model['paid_qty']:,.0f}")
-        q2.metric("已发出件数", f"{model['shipped_qty']:,.0f}", help="只要发货，就计快递费和运费险。")
-        q3.metric("已确认成交件数", f"{model['confirmed_kept_qty']:,.1f}")
-        if uses_estimation:
-            q4.metric("状态未确定件数", f"{model['uncertain_qty']:,.1f}")
-            q5.metric("预估未确定成交件数", f"{model['estimated_uncertain_kept_qty']:,.1f}")
-            st.caption(
-                f"已确定订单未成交率：{model['loss_rate']:.1%}，仅用于预估状态未确定订单。"
-                f"其中周期内已识别退款/退货 {model['actual_refund_qty']:.0f} 件，关闭未发货 {model['closed_cancel_qty']:.0f} 件。"
-            )
-        else:
-            q4.metric("退款/退货件数", f"{model['actual_refund_qty']:,.0f}")
-            q5.metric("关闭未发货件数", f"{model['closed_cancel_qty']:,.0f}")
-            st.caption(
-                f"周期内已识别退款/退货 {model['actual_refund_qty']:.0f} 件，关闭未发货 {model['closed_cancel_qty']:.0f} 件；"
-                "没有状态未确定订单，因此不启用成熟期或近10天预估。"
-            )
-
-        cost_rows = pd.DataFrame(
+        real_roi = model["estimated_sales"] / model["ad_spend"] if model["ad_spend"] else 0
+        profit_margin = model["profit"] / model["estimated_sales"] if model["estimated_sales"] else 0
+        cost_total = model["shipping_cost"] + model["insurance_cost"] + model["platform_fee"] + model["product_cost"] + model["ad_spend"]
+        render_boss_cards(
             [
-                {"项目": "发货快递费", "计算口径": "已发出件数 × 快递费/单", "金额": model["shipping_cost"]},
-                {"项目": "运费险", "计算口径": "已发出件数 × 运费险/单", "金额": model["insurance_cost"]},
-                {"项目": "商品成本", "计算口径": "最终成交件数 × 单件成本", "金额": model["product_cost"]},
-                {"项目": "平台扣点", "计算口径": f"{sales_label} × 平台扣点", "金额": model["platform_fee"]},
-                {"项目": "推广费用", "计算口径": "手填推广费或素材表周期消耗", "金额": model["ad_spend"]},
-                {"项目": profit_label, "计算口径": f"{sales_label} - 以上成本", "金额": model["profit"]},
+                {
+                    "label": profit_label,
+                    "value": fmt_money(model["profit"]),
+                    "hint": f"利润率 {fmt_pct(profit_margin)}",
+                    "accent": "accent-teal" if model["profit"] >= 0 else "accent-rose",
+                },
+                {
+                    "label": sales_label,
+                    "value": fmt_money(model["estimated_sales"]),
+                    "hint": f"成交件数 {fmt_number(model['confirmed_kept_qty'], 0)}",
+                    "accent": "accent-blue",
+                },
+                {
+                    "label": "真实投产 ROI",
+                    "value": f"{real_roi:.2f}",
+                    "hint": f"推广费 {fmt_money(model['ad_spend'])}",
+                    "accent": "accent-gold",
+                },
+                {
+                    "label": "售后风险",
+                    "value": fmt_pct(model["refund_rate"]),
+                    "hint": f"退款/退货 {fmt_number(model['actual_refund_qty'], 0)} 件",
+                    "accent": "accent-rose" if model["refund_rate"] >= 0.15 else "accent-teal",
+                },
+                {
+                    "label": "总成本",
+                    "value": fmt_money(cost_total),
+                    "hint": "商品、平台、物流、推广合计",
+                    "accent": "accent-blue",
+                },
             ]
         )
-        st.dataframe(cost_rows, width="stretch", hide_index=True)
+
+        st.markdown("**订单结构**")
+        q1, q2, q3, q4, q5 = st.columns(5)
+        q1.metric("支付件数", f"{model['paid_qty']:,.0f}")
+        q2.metric("已发出", f"{model['shipped_qty']:,.0f}", help="只要发货，就计快递费和运费险。")
+        q3.metric("确认成交", f"{model['confirmed_kept_qty']:,.0f}")
+        if uses_estimation:
+            q4.metric("未确定", f"{model['uncertain_qty']:,.0f}")
+            q5.metric("预估成交", f"{model['estimated_uncertain_kept_qty']:,.0f}")
+            st.markdown(
+                f"<div class='ops-band'><div class='ops-title'>预估说明</div>"
+                f"<div class='ops-note'>已确定订单未成交率：{model['loss_rate']:.1%}，仅用于预估状态未确定订单。"
+                f"周期内已识别退款/退货 {model['actual_refund_qty']:.0f} 件，关闭未发货 {model['closed_cancel_qty']:.0f} 件。</div></div>",
+                unsafe_allow_html=True,
+            )
+        else:
+            q4.metric("退款/退货", f"{model['actual_refund_qty']:,.0f}")
+            q5.metric("关闭未发货", f"{model['closed_cancel_qty']:,.0f}")
+            st.markdown(
+                f"<div class='ops-band'><div class='ops-title'>计算口径</div>"
+                f"<div class='ops-note'>周期内已识别退款/退货 {model['actual_refund_qty']:.0f} 件，关闭未发货 {model['closed_cancel_qty']:.0f} 件；"
+                f"没有状态未确定订单，因此不启用成熟期或近10天预估。</div></div>",
+                unsafe_allow_html=True,
+            )
+
+        with st.expander("查看成本拆解"):
+            cost_rows = pd.DataFrame(
+                [
+                    {"项目": "发货快递费", "计算口径": "已发出件数 × 快递费/单", "金额": model["shipping_cost"]},
+                    {"项目": "运费险", "计算口径": "已发出件数 × 运费险/单", "金额": model["insurance_cost"]},
+                    {"项目": "商品成本", "计算口径": "最终成交件数 × 单件成本", "金额": model["product_cost"]},
+                    {"项目": "平台扣点", "计算口径": f"{sales_label} × 平台扣点", "金额": model["platform_fee"]},
+                    {"项目": "推广费用", "计算口径": "手填推广费或素材表周期消耗", "金额": model["ad_spend"]},
+                    {"项目": profit_label, "计算口径": f"{sales_label} - 以上成本", "金额": model["profit"]},
+                ]
+            )
+            st.dataframe(cost_rows, width="stretch", hide_index=True)
         if uses_estimation:
             st.info(
                 "只有状态未确定订单会进入预估；已完成、退款/退货、关闭未发货等确定状态订单都按实际数据计算。"
@@ -1002,57 +1399,81 @@ def run_review() -> int:
 
 def page_import() -> None:
     st.subheader("数据导入")
-    st.caption("优先用你桌面数据目录里的真实表，也支持手动上传。")
+    st.caption("一次分析批次建议同时导入素材表和调控表；订单表用于经营盈亏，可选，不导入时沿用最近一次订单表。")
 
-    col1, col2 = st.columns(2)
-    with col1:
-        st.markdown("**从本地目录导入**")
-        data_dir = Path(st.text_input("数据目录", str(DEFAULT_DATA_DIR)))
-        kind = st.radio("文件类型", ["素材表", "调控表", "订单/退款表"], horizontal=True)
-        files = []
+    latest_order_import = read_table("select * from imports where kind='order' order by imported_at desc, id desc limit 1")
+    if latest_order_import.empty:
+        st.info("还没有订单表。可以先导入订单表；后续分析批次不必每次都导入。")
+    else:
+        latest_order = latest_order_import.iloc[0]
+        st.info(f"当前经营看板默认沿用订单表：{latest_order['source_name']}（导入 #{int(latest_order['id'])}）。")
+
+    default_batch_name = f"分析批次 {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+    batch_name = st.text_input("本次分析名称", default_batch_name)
+    batch_note = st.text_input("备注", "")
+
+    tab_local, tab_upload = st.tabs(["从本地目录导入", "上传导入"])
+    with tab_local:
+        data_dir = Path(st.text_input("数据目录", str(DEFAULT_DATA_DIR), key="batch_data_dir"))
+        material_files: list[Path] = []
+        control_files: list[Path] = []
+        order_files: list[Path] = []
         if data_dir.exists():
             all_files = [p for p in data_dir.iterdir() if p.suffix.lower() in {".xlsx", ".csv"}]
-            if kind == "调控表":
-                files = [p for p in all_files if "调控" in p.name]
-            elif kind == "订单/退款表":
-                files = [p for p in all_files if p.suffix.lower() == ".csv" or "订单" in p.name or "退款" in p.name]
-            else:
-                files = [p for p in all_files if p.suffix.lower() == ".xlsx" and ("素材" in p.name or ("全域数据" in p.name and "调控" not in p.name))]
-            files = sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
-        selected = st.selectbox("选择文件", files, format_func=lambda p: p.name if p else "")
-        if st.button("导入选中文件", type="primary", disabled=not bool(files)):
+            material_files = [
+                p for p in all_files
+                if p.suffix.lower() == ".xlsx" and ("素材" in p.name or ("全域数据" in p.name and "调控" not in p.name))
+            ]
+            control_files = [p for p in all_files if "调控" in p.name]
+            order_files = [p for p in all_files if p.suffix.lower() == ".csv" or "订单" in p.name or "退款" in p.name]
+            material_files = sorted(material_files, key=lambda p: p.stat().st_mtime, reverse=True)
+            control_files = sorted(control_files, key=lambda p: p.stat().st_mtime, reverse=True)
+            order_files = sorted(order_files, key=lambda p: p.stat().st_mtime, reverse=True)
+
+        material_file = st.selectbox("素材表（必选）", [None] + material_files, format_func=lambda p: "请选择素材表" if p is None else p.name)
+        control_file = st.selectbox("调控表（建议导入）", [None] + control_files, format_func=lambda p: "本次不导入" if p is None else p.name)
+        order_file = st.selectbox("订单/退款表（可选）", [None] + order_files, format_func=lambda p: "沿用最近订单表" if p is None else p.name)
+        if st.button("创建分析批次并导入", type="primary", disabled=material_file is None):
             try:
-                if kind == "素材表":
-                    import_id = import_material_file(selected, selected.name)
-                elif kind == "调控表":
-                    import_id = import_control_file(selected, selected.name)
-                else:
-                    import_id = import_order_file(selected, selected.name)
-                st.success(f"导入成功，批次 #{import_id}")
+                batch_id = create_analysis_batch(batch_name, batch_note)
+                material_id = import_material_file(material_file, material_file.name, batch_id)
+                control_id = import_control_file(control_file, control_file.name, batch_id) if control_file is not None else None
+                order_id = import_order_file(order_file, order_file.name, batch_id) if order_file is not None else None
+                st.success(
+                    f"分析批次 #{batch_id} 已导入：素材 #{material_id}"
+                    + (f"，调控 #{control_id}" if control_id else "")
+                    + (f"，订单 #{order_id}" if order_id else "；订单沿用最近一次导入")
+                )
                 st.rerun()
             except Exception as exc:
                 st.error(f"导入失败：{exc}")
 
-    with col2:
-        st.markdown("**上传导入**")
-        uploaded = st.file_uploader("上传 Excel/CSV", type=["xlsx", "csv"])
-        upload_kind = st.radio("上传文件类型", ["素材表", "调控表", "订单/退款表"], horizontal=True, key="upload_kind")
-        if st.button("导入上传文件", disabled=uploaded is None):
+    with tab_upload:
+        uploaded_material = st.file_uploader("上传素材表（必选）", type=["xlsx", "csv"], key="upload_material")
+        uploaded_control = st.file_uploader("上传调控表（建议）", type=["xlsx", "csv"], key="upload_control")
+        uploaded_order = st.file_uploader("上传订单/退款表（可选）", type=["xlsx", "csv"], key="upload_order")
+        if st.button("创建上传分析批次", disabled=uploaded_material is None):
             try:
-                if upload_kind == "素材表":
-                    import_id = import_material_file(uploaded, uploaded.name)
-                elif upload_kind == "调控表":
-                    import_id = import_control_file(uploaded, uploaded.name)
-                else:
-                    import_id = import_order_file(uploaded, uploaded.name)
-                st.success(f"导入成功，批次 #{import_id}")
+                batch_id = create_analysis_batch(batch_name, batch_note)
+                material_id = import_material_file(uploaded_material, uploaded_material.name, batch_id)
+                control_id = import_control_file(uploaded_control, uploaded_control.name, batch_id) if uploaded_control is not None else None
+                order_id = import_order_file(uploaded_order, uploaded_order.name, batch_id) if uploaded_order is not None else None
+                st.success(
+                    f"分析批次 #{batch_id} 已导入：素材 #{material_id}"
+                    + (f"，调控 #{control_id}" if control_id else "")
+                    + (f"，订单 #{order_id}" if order_id else "；订单沿用最近一次导入")
+                )
                 st.rerun()
             except Exception as exc:
                 st.error(f"导入失败：{exc}")
 
-    imports = read_table("select * from imports order by imported_at desc, id desc limit 20")
-    st.markdown("**最近导入**")
-    st.dataframe(imports, use_container_width=True, hide_index=True)
+    st.markdown("**最近分析批次**")
+    batches = analysis_batches(20)
+    st.dataframe(batches, use_container_width=True, hide_index=True)
+
+    imports = read_table("select id, batch_id, kind, source_name, imported_at, row_count from imports order by imported_at desc, id desc limit 20")
+    with st.expander("查看最近单文件导入明细"):
+        st.dataframe(imports, use_container_width=True, hide_index=True)
 
     st.markdown("**经营测算配置**")
     orders = latest_orders()
@@ -1067,10 +1488,13 @@ def page_import() -> None:
     material_end = source["material_end"]
     order_range_text = f"{order_start.date()} 至 {order_end.date()}" if order_start is not None and order_end is not None else "无法识别"
     material_range_text = f"{material_start.date()} 至 {material_end.date()}" if material_start is not None and material_end is not None else "未导入或无法识别"
-    c1, c2, c3 = st.columns(3)
-    c1.metric("订单表日期", order_range_text)
-    c2.metric("素材表日期", material_range_text)
-    c3.metric("素材表消耗", f"{source['material_spend']:,.2f}")
+    render_period_cards(
+        [
+            ("订单表日期", order_range_text, "经营看板盈亏周期"),
+            ("素材表日期", material_range_text, "素材表用于匹配推广费用"),
+            ("素材表消耗", fmt_money(source["material_spend"]), "当前可用素材消耗"),
+        ]
+    )
 
     if source["matched"]:
         st.success("订单表日期与素材表日期匹配，经营看板会自动使用素材表消耗作为推广费用。")
@@ -1184,22 +1608,25 @@ def page_dashboard() -> None:
         st.warning("订单表已导入，但支付时间无法识别，暂不能计算经营利润。")
         return
 
-    st.markdown("**订单周期利润结果**")
-    c1, c2, c3 = st.columns(3)
-    c1.metric("订单表起止日期", f"{order_start.date()} 至 {order_end.date()}")
-    c2.metric("推广费用来源", source["source"])
-    c3.metric("推广费用", f"{source['ad_spend']:,.2f}")
+    st.markdown("**经营周期**")
+    material_start = source["material_start"]
+    material_end = source["material_end"]
+    material_text = (
+        f"{material_start.date()} 至 {material_end.date()}"
+        if material_start is not None and material_end is not None
+        else "未导入或无法识别"
+    )
+    render_period_cards(
+        [
+            ("订单表日期", f"{order_start.date()} 至 {order_end.date()}", "盈亏核算基准周期"),
+            ("素材表日期", material_text, "用于匹配推广消耗和素材效果"),
+            ("推广费用", fmt_money(source["ad_spend"]), source["source"]),
+        ]
+    )
 
     if source["matched"]:
         st.success("订单表日期与素材表日期匹配，已自动使用素材表消耗计算利润。")
     else:
-        material_start = source["material_start"]
-        material_end = source["material_end"]
-        material_text = (
-            f"{material_start.date()} 至 {material_end.date()}"
-            if material_start is not None and material_end is not None
-            else "未导入或无法识别"
-        )
         st.warning(
             f"订单表日期与素材表日期不匹配。订单表：{order_start.date()} 至 {order_end.date()}；"
             f"素材表：{material_text}。请在“数据导入 > 经营测算配置”里保存该订单周期对应的推广费用。"
@@ -1211,17 +1638,20 @@ def page_dashboard() -> None:
     render_profit_model(model)
 
     if not df.empty:
-        st.markdown("**素材表参考数据**")
+        st.markdown("**素材投放参考**")
         total_spend = df["spend"].fillna(0).sum()
         total_net = df["net_revenue"].fillna(0).sum()
         net_roi = total_net / total_spend if total_spend else 0
         total_orders = df["net_orders"].fillna(0).sum()
         material_refund = (df["refund_rate"].fillna(0) * df["net_orders"].fillna(0)).sum() / total_orders if total_orders else 0
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("素材表消耗", f"{total_spend:,.2f}")
-        c2.metric("素材表净成交", f"{total_net:,.2f}")
-        c3.metric("素材表净ROI", f"{net_roi:.2f}")
-        c4.metric("素材表净订单", f"{total_orders:,.0f}")
+        render_boss_cards(
+            [
+                {"label": "素材消耗", "value": fmt_money(total_spend), "hint": "当前素材表", "accent": "accent-blue"},
+                {"label": "素材净成交", "value": fmt_money(total_net), "hint": f"净订单 {fmt_number(total_orders, 0)}", "accent": "accent-teal"},
+                {"label": "素材净 ROI", "value": f"{net_roi:.2f}", "hint": "净成交 / 消耗", "accent": "accent-gold"},
+                {"label": "1小时退款率", "value": fmt_pct(material_refund), "hint": "素材风险预警，不等于最终退货率", "accent": "accent-rose" if material_refund >= 0.12 else "accent-teal"},
+            ]
+        )
         st.caption(f"素材表 1小时退款率参考：{material_refund:.1%}。这不是最终退货率，只用于素材风险预警。")
 
         by_layer = df.groupby("layer", dropna=False).agg(素材数=("material_id", "count"), 消耗=("spend", "sum"), 净成交=("net_revenue", "sum"), 订单=("net_orders", "sum"), 估算利润=("estimated_profit", "sum")).reset_index()
@@ -1233,14 +1663,63 @@ def page_dashboard() -> None:
 def page_materials() -> None:
     st.subheader("素材分析看板")
     df = latest_materials()
+    history = all_materials()
     if df.empty:
         st.info("先导入一份素材表。")
         return
+    latest_import = latest_material_import() or {}
+    if latest_import:
+        st.caption(
+            f"当前分析批次：{latest_import.get('batch_name') or '未命名批次'}；"
+            f"素材表：{latest_import.get('source_name')}。历史导入会作为素材判断的参考样本。"
+        )
+
+    history_summary = material_history_summary(history)
+    if not history_summary.empty:
+        h1, h2, h3, h4 = st.columns(4)
+        h1.metric("历史素材样本", f"{history_summary['material_id'].nunique():,.0f}")
+        h2.metric("历史导入次数", f"{history['import_id'].nunique():,.0f}")
+        h3.metric("历史总消耗", f"{history['spend'].fillna(0).sum():,.2f}")
+        total_spend = history["spend"].fillna(0).sum()
+        total_net = history["net_revenue"].fillna(0).sum()
+        h4.metric("历史整体净ROI", f"{(total_net / total_spend if total_spend else 0):.2f}")
+
+        enrich_cols = [
+            "material_id",
+            "appearances",
+            "total_spend",
+            "history_net_roi",
+            "best_net_roi",
+            "avg_refund_rate",
+            "first_seen",
+            "last_seen",
+        ]
+        df = df.merge(history_summary[enrich_cols], on="material_id", how="left")
+
     layers = ["全部"] + sorted(df["layer"].dropna().unique().tolist())
     layer = st.selectbox("分层筛选", layers)
     view = df if layer == "全部" else df[df["layer"] == layer]
-    columns = ["material_name", "material_id", "layer", "advice", "task_type", "owner", "spend", "net_roi", "net_revenue", "net_orders", "refund_rate", "ctr", "cvr", "estimated_profit"]
-    st.dataframe(view[columns], use_container_width=True, hide_index=True)
+    current_columns = [
+        "material_name", "material_id", "layer", "advice", "task_type", "owner",
+        "spend", "net_roi", "net_revenue", "net_orders", "refund_rate", "ctr", "cvr",
+        "estimated_profit", "appearances", "history_net_roi", "best_net_roi", "avg_refund_rate",
+    ]
+    current_columns = [col for col in current_columns if col in view.columns]
+    tab_current, tab_history = st.tabs(["本次批次素材", "历史素材库"])
+    with tab_current:
+        st.dataframe(view[current_columns], use_container_width=True, hide_index=True)
+    with tab_history:
+        if history_summary.empty:
+            st.info("暂无历史素材数据。")
+        else:
+            history_view = history_summary[
+                [
+                    "material_name", "material_id", "appearances", "first_seen", "last_seen",
+                    "total_spend", "history_net_roi", "best_net_roi", "total_net_revenue",
+                    "total_orders", "avg_refund_rate", "latest_layer", "latest_advice", "latest_task_type",
+                ]
+            ]
+            st.dataframe(history_view, use_container_width=True, hide_index=True)
 
     st.markdown("**生成任务**")
     limit = st.slider("从当前筛选结果生成前 N 条任务", 1, 30, 10)
@@ -1252,35 +1731,20 @@ def page_materials() -> None:
 
 def page_tasks() -> None:
     st.subheader("今日任务看板")
-    st.markdown(
-        """
-        <style>
-        .task-card {border-left: 6px solid #999; padding: 10px 12px; margin: 8px 0 10px 0; background: #fafafa; border-radius: 6px;}
-        .task追投 {border-color: #16a34a; background: #f0fdf4;}
-        .task停止追投 {border-color: #dc2626; background: #fef2f2;}
-        .task重剪 {border-color: #2563eb; background: #eff6ff;}
-        .task素材池处理 {border-color: #9333ea; background: #faf5ff;}
-        .task预算调整 {border-color: #ca8a04; background: #fefce8;}
-        .badge {display:inline-block; padding:2px 8px; border-radius: 999px; font-size:12px; margin-right:6px; color:#111827; background:#e5e7eb;}
-        .badge-wait {background:#fee2e2; color:#991b1b;}
-        .badge-doing {background:#dbeafe; color:#1e40af;}
-        .badge-done {background:#dcfce7; color:#166534;}
-        .badge-review {background:#fef3c7; color:#92400e;}
-        .task-title {font-weight:700; font-size:16px; margin-bottom:6px;}
-        .task-meta {color:#4b5563; font-size:13px;}
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
     tasks = read_table("select * from tasks order by created_at desc")
     if tasks.empty:
         st.info("还没有任务。可以在素材分析看板里生成。")
         return
 
     status_counts = tasks["status"].value_counts().to_dict()
-    cols = st.columns(6)
-    for idx, status in enumerate(["待执行", "进行中", "已完成", "待验证", "逾期", "已验证有效"]):
-        cols[idx].metric(status, status_counts.get(status, 0))
+    render_boss_cards(
+        [
+            {"label": "待执行", "value": str(status_counts.get("待执行", 0)), "hint": "需要今天推进", "accent": "accent-gold"},
+            {"label": "进行中", "value": str(status_counts.get("进行中", 0)), "hint": "正在处理", "accent": "accent-blue"},
+            {"label": "逾期", "value": str(status_counts.get("逾期", 0)), "hint": "优先催办", "accent": "accent-rose"},
+            {"label": "待验证", "value": str(status_counts.get("待验证", 0)), "hint": "等效果复验", "accent": "accent-teal"},
+        ]
+    )
 
     status_class = {
         "待执行": "badge-wait",
@@ -1291,39 +1755,45 @@ def page_tasks() -> None:
         "已验证有效": "badge-done",
         "无效": "badge-wait",
     }
-    for _, task in tasks.iterrows():
-        material_id = str(task["material_id"] or "")
-        short_id = material_id[-6:] if len(material_id) > 6 else material_id
-        due_text = str(task["due_at"]).replace("T", " ")
-        title = f"#{task['id']} {task['task_type']}｜{task['owner']}｜截止 {due_text}｜素材尾号 {short_id}"
-        css_type = f"task{task['task_type']}"
-        badge = status_class.get(task["status"], "")
+    for owner, owner_tasks in tasks.groupby("owner", dropna=False, sort=True):
+        owner_name = str(owner or "未分配")
+        open_count = int(owner_tasks["status"].isin(["待执行", "进行中", "逾期"]).sum())
         st.markdown(
-            f"""
-            <div class="task-card {css_type}">
-              <div class="task-title">
-                <span class="badge {badge}">{task['status']}</span>
-                <span class="badge">{task['task_type']}</span>
-                {title}
-              </div>
-              <div class="task-meta">责任人：{task['owner']} ｜ 截止：{due_text} ｜ 素材ID：{task['material_id']}</div>
-            </div>
-            """,
+            f"<div class='owner-block'><div class='owner-head'>"
+            f"<div class='owner-name'>{safe_text(owner_name)}</div>"
+            f"<div class='owner-count'>共 {len(owner_tasks)} 条，未完成 {open_count} 条</div>"
+            f"</div></div>",
             unsafe_allow_html=True,
         )
-        with st.expander("查看任务详情 / 更新状态"):
-            st.markdown(f"**任务重点：** {task['action']}")
-            st.markdown(f"**SMART目标：** {task['smart_goal']}")
-            st.markdown(f"**视频标题：** {task['material_name']}")
-            if task["review_result"]:
-                st.info(task["review_result"])
-            status = st.selectbox("状态", ["待执行", "进行中", "已完成", "待验证", "逾期", "已验证有效", "无效"], index=["待执行", "进行中", "已完成", "待验证", "逾期", "已验证有效", "无效"].index(task["status"]) if task["status"] in ["待执行", "进行中", "已完成", "待验证", "逾期", "已验证有效", "无效"] else 0, key=f"s{task['id']}")
-            note = st.text_area("完成备注", task["note"], key=f"n{task['id']}")
-            evidence = st.text_input("完成凭证/文件名", task["evidence"], key=f"e{task['id']}")
-            if st.button("保存任务", key=f"b{task['id']}"):
-                update_task(int(task["id"]), status, note, evidence)
-                st.success("已保存")
-                st.rerun()
+        for _, task in owner_tasks.iterrows():
+            material_id = str(task["material_id"] or "")
+            short_id = material_id[-6:] if len(material_id) > 6 else material_id
+            due_text = str(task["due_at"]).replace("T", " ")
+            title = f"#{task['id']} {task['task_type']}｜截止 {due_text}｜素材尾号 {short_id}"
+            css_type = f"task{task['task_type']}"
+            badge = status_class.get(task["status"], "")
+            st.markdown(
+                f"<div class='task-card {css_type}'>"
+                f"<div class='task-title'><span class='badge {badge}'>{safe_text(task['status'])}</span>"
+                f"<span class='badge'>{safe_text(task['task_type'])}</span>{safe_text(title)}</div>"
+                f"<div class='task-meta'>素材ID：{safe_text(task['material_id'])} ｜ {safe_text(task['material_name'])}</div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+            with st.expander(f"#{int(task['id'])} 查看任务详情 / 更新状态"):
+                st.markdown(f"**任务重点：** {task['action']}")
+                st.markdown(f"**SMART目标：** {task['smart_goal']}")
+                st.markdown(f"**视频标题：** {task['material_name']}")
+                if task["review_result"]:
+                    st.info(task["review_result"])
+                statuses = ["待执行", "进行中", "已完成", "待验证", "逾期", "已验证有效", "无效"]
+                status = st.selectbox("状态", statuses, index=statuses.index(task["status"]) if task["status"] in statuses else 0, key=f"s{task['id']}")
+                note = st.text_area("完成备注", task["note"], key=f"n{task['id']}")
+                evidence = st.text_input("完成凭证/文件名", task["evidence"], key=f"e{task['id']}")
+                if st.button("保存任务", key=f"b{task['id']}"):
+                    update_task(int(task["id"]), status, note, evidence)
+                    st.success("已保存")
+                    st.rerun()
 
 
 def page_wechat() -> None:
@@ -1334,11 +1804,30 @@ def page_wechat() -> None:
         return
     owner = st.selectbox("按负责人筛选", ["全部"] + sorted(tasks["owner"].dropna().unique().tolist()))
     view = tasks if owner == "全部" else tasks[tasks["owner"] == owner]
-    lines = [f"今日抖音全域任务提醒（{date.today()}）"]
-    for _, task in view.iterrows():
-        lines.append(f"- [{task['task_type']}] {task['owner']}｜{task['due_at']}｜{task['smart_goal']}｜{task['action']}")
+    lines = [
+        f"今日抖音全域任务提醒（{date.today()}）",
+        f"未完成任务：{len(view)} 条",
+        "",
+    ]
+    for owner_name, owner_tasks in view.groupby("owner", dropna=False, sort=True):
+        owner_label = str(owner_name or "未分配")
+        overdue = int((owner_tasks["status"] == "逾期").sum())
+        doing = int((owner_tasks["status"] == "进行中").sum())
+        wait = int((owner_tasks["status"] == "待执行").sum())
+        lines.append(f"【{owner_label}】共 {len(owner_tasks)} 条｜待执行 {wait}｜进行中 {doing}｜逾期 {overdue}")
+        for idx, (_, task) in enumerate(owner_tasks.iterrows(), start=1):
+            due_text = str(task["due_at"]).replace("T", " ")
+            material_id = str(task["material_id"] or "")
+            short_id = material_id[-6:] if len(material_id) > 6 else material_id
+            lines.append(f"{idx}. {task['task_type']}｜{task['status']}｜截止 {due_text}")
+            lines.append(f"   目标：{task['smart_goal']}")
+            lines.append(f"   动作：{task['action']}")
+            lines.append(f"   素材：{short_id}｜{task['material_name']}")
+        lines.append("")
     text = "\n".join(lines)
-    st.text_area("复制下面文案发微信", text, height=320)
+    st.markdown("**一目了然版**")
+    st.markdown(f"<div class='wechat-preview'>{safe_text(text)}</div>", unsafe_allow_html=True)
+    st.text_area("复制下面文案发微信", text, height=360)
 
 
 def page_review() -> None:
@@ -1355,6 +1844,7 @@ def page_review() -> None:
 def main() -> None:
     st.set_page_config(page_title="抖音全域推广智能复盘看板", layout="wide")
     init_db()
+    inject_global_style()
     st.title("抖音全域推广智能复盘与素材执行看板")
     st.caption("V0.1 日用版：Excel 导入、商品配置、素材分层、任务闭环、微信提醒、次日复验")
     page = st.sidebar.radio("功能", ["数据导入", "商品配置", "经营看板", "素材分析", "任务看板", "微信提醒", "效果复验"])
