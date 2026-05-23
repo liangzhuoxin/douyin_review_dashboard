@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+data/*.sqlite3
+data/*.log
+uploads/*
+exports/*
+!.gitkeep
+!uploads/.gitkeep
+!exports/.gitkeep
