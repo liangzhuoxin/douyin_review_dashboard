@@ -1399,7 +1399,7 @@ def run_review() -> int:
 
 def page_import() -> None:
     st.subheader("数据导入")
-    st.caption("一次分析批次建议同时导入素材表和调控表；订单表用于经营盈亏，可选，不导入时沿用最近一次订单表。")
+    st.caption("按本次目的上传数据：只算盈亏可以只上传订单表；做素材复盘建议上传素材表和调控表；订单表不上传时沿用最近一次。")
 
     latest_order_import = read_table("select * from imports where kind='order' order by imported_at desc, id desc limit 1")
     if latest_order_import.empty:
@@ -1412,8 +1412,32 @@ def page_import() -> None:
     batch_name = st.text_input("本次分析名称", default_batch_name)
     batch_note = st.text_input("备注", "")
 
-    tab_local, tab_upload = st.tabs(["从本地目录导入", "上传导入"])
-    with tab_local:
+    st.markdown("**本次上传**")
+    uploaded_material = st.file_uploader("素材表（做素材复盘时上传）", type=["xlsx", "csv"], key="upload_material")
+    uploaded_control = st.file_uploader("调控表（做投放调控复盘时上传）", type=["xlsx", "csv"], key="upload_control")
+    uploaded_order = st.file_uploader("订单/退款表（计算盈亏时上传，可单独上传）", type=["xlsx", "csv"], key="upload_order")
+    has_any_upload = any([uploaded_material is not None, uploaded_control is not None, uploaded_order is not None])
+    if st.button("创建分析批次并导入上传文件", type="primary", disabled=not has_any_upload):
+        try:
+            batch_id = create_analysis_batch(batch_name, batch_note)
+            material_id = import_material_file(uploaded_material, uploaded_material.name, batch_id) if uploaded_material is not None else None
+            control_id = import_control_file(uploaded_control, uploaded_control.name, batch_id) if uploaded_control is not None else None
+            order_id = import_order_file(uploaded_order, uploaded_order.name, batch_id) if uploaded_order is not None else None
+            imported_parts = []
+            if material_id:
+                imported_parts.append(f"素材 #{material_id}")
+            if control_id:
+                imported_parts.append(f"调控 #{control_id}")
+            if order_id:
+                imported_parts.append(f"订单 #{order_id}")
+            if not order_id:
+                imported_parts.append("订单沿用最近一次导入")
+            st.success(f"分析批次 #{batch_id} 已导入：" + "，".join(imported_parts))
+            st.rerun()
+        except Exception as exc:
+            st.error(f"导入失败：{exc}")
+
+    with st.expander("从本地目录导入（备用）"):
         data_dir = Path(st.text_input("数据目录", str(DEFAULT_DATA_DIR), key="batch_data_dir"))
         material_files: list[Path] = []
         control_files: list[Path] = []
@@ -1430,49 +1454,36 @@ def page_import() -> None:
             control_files = sorted(control_files, key=lambda p: p.stat().st_mtime, reverse=True)
             order_files = sorted(order_files, key=lambda p: p.stat().st_mtime, reverse=True)
 
-        material_file = st.selectbox("素材表（必选）", [None] + material_files, format_func=lambda p: "请选择素材表" if p is None else p.name)
-        control_file = st.selectbox("调控表（建议导入）", [None] + control_files, format_func=lambda p: "本次不导入" if p is None else p.name)
+        material_file = st.selectbox("素材表（可选）", [None] + material_files, format_func=lambda p: "本次不导入" if p is None else p.name)
+        control_file = st.selectbox("调控表（可选）", [None] + control_files, format_func=lambda p: "本次不导入" if p is None else p.name)
         order_file = st.selectbox("订单/退款表（可选）", [None] + order_files, format_func=lambda p: "沿用最近订单表" if p is None else p.name)
-        if st.button("创建分析批次并导入", type="primary", disabled=material_file is None):
+        has_any_local = any([material_file is not None, control_file is not None, order_file is not None])
+        if st.button("创建分析批次并导入本地文件", disabled=not has_any_local):
             try:
                 batch_id = create_analysis_batch(batch_name, batch_note)
-                material_id = import_material_file(material_file, material_file.name, batch_id)
+                material_id = import_material_file(material_file, material_file.name, batch_id) if material_file is not None else None
                 control_id = import_control_file(control_file, control_file.name, batch_id) if control_file is not None else None
                 order_id = import_order_file(order_file, order_file.name, batch_id) if order_file is not None else None
-                st.success(
-                    f"分析批次 #{batch_id} 已导入：素材 #{material_id}"
-                    + (f"，调控 #{control_id}" if control_id else "")
-                    + (f"，订单 #{order_id}" if order_id else "；订单沿用最近一次导入")
-                )
+                imported_parts = []
+                if material_id:
+                    imported_parts.append(f"素材 #{material_id}")
+                if control_id:
+                    imported_parts.append(f"调控 #{control_id}")
+                if order_id:
+                    imported_parts.append(f"订单 #{order_id}")
+                if not order_id:
+                    imported_parts.append("订单沿用最近一次导入")
+                st.success(f"分析批次 #{batch_id} 已导入：" + "，".join(imported_parts))
                 st.rerun()
             except Exception as exc:
                 st.error(f"导入失败：{exc}")
 
-    with tab_upload:
-        uploaded_material = st.file_uploader("上传素材表（必选）", type=["xlsx", "csv"], key="upload_material")
-        uploaded_control = st.file_uploader("上传调控表（建议）", type=["xlsx", "csv"], key="upload_control")
-        uploaded_order = st.file_uploader("上传订单/退款表（可选）", type=["xlsx", "csv"], key="upload_order")
-        if st.button("创建上传分析批次", disabled=uploaded_material is None):
-            try:
-                batch_id = create_analysis_batch(batch_name, batch_note)
-                material_id = import_material_file(uploaded_material, uploaded_material.name, batch_id)
-                control_id = import_control_file(uploaded_control, uploaded_control.name, batch_id) if uploaded_control is not None else None
-                order_id = import_order_file(uploaded_order, uploaded_order.name, batch_id) if uploaded_order is not None else None
-                st.success(
-                    f"分析批次 #{batch_id} 已导入：素材 #{material_id}"
-                    + (f"，调控 #{control_id}" if control_id else "")
-                    + (f"，订单 #{order_id}" if order_id else "；订单沿用最近一次导入")
-                )
-                st.rerun()
-            except Exception as exc:
-                st.error(f"导入失败：{exc}")
-
-    st.markdown("**最近分析批次**")
-    batches = analysis_batches(20)
-    st.dataframe(batches, use_container_width=True, hide_index=True)
+    with st.expander("查看最近分析批次"):
+        batches = analysis_batches(20)
+        st.dataframe(batches, use_container_width=True, hide_index=True)
 
     imports = read_table("select id, batch_id, kind, source_name, imported_at, row_count from imports order by imported_at desc, id desc limit 20")
-    with st.expander("查看最近单文件导入明细"):
+    with st.expander("查看最近导入文件明细"):
         st.dataframe(imports, use_container_width=True, hide_index=True)
 
     st.markdown("**经营测算配置**")
