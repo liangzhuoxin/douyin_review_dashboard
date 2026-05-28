@@ -1399,14 +1399,7 @@ def run_review() -> int:
 
 def page_import() -> None:
     st.subheader("数据导入")
-    st.caption("按本次目的上传数据：只算盈亏可以只上传订单表；做素材复盘建议上传素材表和调控表；订单表不上传时沿用最近一次。")
-
-    latest_order_import = read_table("select * from imports where kind='order' order by imported_at desc, id desc limit 1")
-    if latest_order_import.empty:
-        st.info("还没有订单表。可以先导入订单表；后续分析批次不必每次都导入。")
-    else:
-        latest_order = latest_order_import.iloc[0]
-        st.info(f"当前经营看板默认沿用订单表：{latest_order['source_name']}（导入 #{int(latest_order['id'])}）。")
+    st.caption("这里主要导入素材表和调控表，用于素材复盘、任务生成和历史样本沉淀。订单表和推广费已移到“盈亏计算”。")
 
     default_batch_name = f"分析批次 {datetime.now().strftime('%Y-%m-%d %H:%M')}"
     batch_name = st.text_input("本次分析名称", default_batch_name)
@@ -1415,23 +1408,17 @@ def page_import() -> None:
     st.markdown("**本次上传**")
     uploaded_material = st.file_uploader("素材表（做素材复盘时上传）", type=["xlsx", "csv"], key="upload_material")
     uploaded_control = st.file_uploader("调控表（做投放调控复盘时上传）", type=["xlsx", "csv"], key="upload_control")
-    uploaded_order = st.file_uploader("订单/退款表（计算盈亏时上传，可单独上传）", type=["xlsx", "csv"], key="upload_order")
-    has_any_upload = any([uploaded_material is not None, uploaded_control is not None, uploaded_order is not None])
+    has_any_upload = any([uploaded_material is not None, uploaded_control is not None])
     if st.button("创建分析批次并导入上传文件", type="primary", disabled=not has_any_upload):
         try:
             batch_id = create_analysis_batch(batch_name, batch_note)
             material_id = import_material_file(uploaded_material, uploaded_material.name, batch_id) if uploaded_material is not None else None
             control_id = import_control_file(uploaded_control, uploaded_control.name, batch_id) if uploaded_control is not None else None
-            order_id = import_order_file(uploaded_order, uploaded_order.name, batch_id) if uploaded_order is not None else None
             imported_parts = []
             if material_id:
                 imported_parts.append(f"素材 #{material_id}")
             if control_id:
                 imported_parts.append(f"调控 #{control_id}")
-            if order_id:
-                imported_parts.append(f"订单 #{order_id}")
-            if not order_id:
-                imported_parts.append("订单沿用最近一次导入")
             st.success(f"分析批次 #{batch_id} 已导入：" + "，".join(imported_parts))
             st.rerun()
         except Exception as exc:
@@ -1441,7 +1428,6 @@ def page_import() -> None:
         data_dir = Path(st.text_input("数据目录", str(DEFAULT_DATA_DIR), key="batch_data_dir"))
         material_files: list[Path] = []
         control_files: list[Path] = []
-        order_files: list[Path] = []
         if data_dir.exists():
             all_files = [p for p in data_dir.iterdir() if p.suffix.lower() in {".xlsx", ".csv"}]
             material_files = [
@@ -1449,30 +1435,22 @@ def page_import() -> None:
                 if p.suffix.lower() == ".xlsx" and ("素材" in p.name or ("全域数据" in p.name and "调控" not in p.name))
             ]
             control_files = [p for p in all_files if "调控" in p.name]
-            order_files = [p for p in all_files if p.suffix.lower() == ".csv" or "订单" in p.name or "退款" in p.name]
             material_files = sorted(material_files, key=lambda p: p.stat().st_mtime, reverse=True)
             control_files = sorted(control_files, key=lambda p: p.stat().st_mtime, reverse=True)
-            order_files = sorted(order_files, key=lambda p: p.stat().st_mtime, reverse=True)
 
         material_file = st.selectbox("素材表（可选）", [None] + material_files, format_func=lambda p: "本次不导入" if p is None else p.name)
         control_file = st.selectbox("调控表（可选）", [None] + control_files, format_func=lambda p: "本次不导入" if p is None else p.name)
-        order_file = st.selectbox("订单/退款表（可选）", [None] + order_files, format_func=lambda p: "沿用最近订单表" if p is None else p.name)
-        has_any_local = any([material_file is not None, control_file is not None, order_file is not None])
+        has_any_local = any([material_file is not None, control_file is not None])
         if st.button("创建分析批次并导入本地文件", disabled=not has_any_local):
             try:
                 batch_id = create_analysis_batch(batch_name, batch_note)
                 material_id = import_material_file(material_file, material_file.name, batch_id) if material_file is not None else None
                 control_id = import_control_file(control_file, control_file.name, batch_id) if control_file is not None else None
-                order_id = import_order_file(order_file, order_file.name, batch_id) if order_file is not None else None
                 imported_parts = []
                 if material_id:
                     imported_parts.append(f"素材 #{material_id}")
                 if control_id:
                     imported_parts.append(f"调控 #{control_id}")
-                if order_id:
-                    imported_parts.append(f"订单 #{order_id}")
-                if not order_id:
-                    imported_parts.append("订单沿用最近一次导入")
                 st.success(f"分析批次 #{batch_id} 已导入：" + "，".join(imported_parts))
                 st.rerun()
             except Exception as exc:
@@ -1485,42 +1463,6 @@ def page_import() -> None:
     imports = read_table("select id, batch_id, kind, source_name, imported_at, row_count from imports order by imported_at desc, id desc limit 20")
     with st.expander("查看最近导入文件明细"):
         st.dataframe(imports, use_container_width=True, hide_index=True)
-
-    st.markdown("**经营测算配置**")
-    orders = latest_orders()
-    if orders.empty:
-        st.info("请先导入订单/退款表。经营看板以订单表起止日期为准。")
-        return
-
-    source = profit_ad_spend_source(orders)
-    order_start = source["order_start"]
-    order_end = source["order_end"]
-    material_start = source["material_start"]
-    material_end = source["material_end"]
-    order_range_text = f"{order_start.date()} 至 {order_end.date()}" if order_start is not None and order_end is not None else "无法识别"
-    material_range_text = f"{material_start.date()} 至 {material_end.date()}" if material_start is not None and material_end is not None else "未导入或无法识别"
-    render_period_cards(
-        [
-            ("订单表日期", order_range_text, "经营看板盈亏周期"),
-            ("素材表日期", material_range_text, "素材表用于匹配推广费用"),
-            ("素材表消耗", fmt_money(source["material_spend"]), "当前可用素材消耗"),
-        ]
-    )
-
-    if source["matched"]:
-        st.success("订单表日期与素材表日期匹配，经营看板会自动使用素材表消耗作为推广费用。")
-    else:
-        st.warning("订单表日期与素材表日期不匹配，或没有可用素材表。请在这里手动填写该订单周期对应的推广费用。")
-        manual_fee = st.number_input(
-            f"手动推广费用（对应订单周期：{order_range_text}）",
-            value=float(source["manual_fee"]),
-            min_value=0.0,
-            step=100.0,
-        )
-        if st.button("保存经营测算推广费", type="primary"):
-            set_setting("manual_ad_spend", manual_fee)
-            st.success("已保存，经营看板会使用这个推广费用。")
-            st.rerun()
 
 
 def page_products() -> None:
@@ -1603,20 +1545,33 @@ def page_products() -> None:
     st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
 
-def page_dashboard() -> None:
-    st.subheader("经营看板")
+def page_profit() -> None:
+    st.subheader("盈亏计算")
+    st.caption("这里集中处理盈亏相关数据：上传订单/退款表、录入或匹配推广费用，并输出老板关心的利润结果。")
+
+    st.markdown("**订单表与推广费**")
+    uploaded_order = st.file_uploader("上传订单/退款表（可单独上传，用于计算盈亏）", type=["xlsx", "csv"], key="profit_order_upload")
+    if st.button("导入订单表并刷新盈亏", type="primary", disabled=uploaded_order is None):
+        try:
+            batch_id = create_analysis_batch(f"盈亏计算 {datetime.now().strftime('%Y-%m-%d %H:%M')}", "订单表用于盈亏计算")
+            order_id = import_order_file(uploaded_order, uploaded_order.name, batch_id)
+            st.success(f"订单表已导入：#{order_id}，盈亏计算将使用最新订单表。")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"订单表导入失败：{exc}")
+
     orders = latest_orders()
     df = latest_materials()
 
     if orders.empty:
-        st.warning("请先在“数据导入”里导入订单/退款表。经营看板以订单表起止日期为准。")
+        st.warning("请先上传订单/退款表。盈亏计算以订单表支付日期为核算周期。")
         return
 
     source = profit_ad_spend_source(orders)
     order_start = source["order_start"]
     order_end = source["order_end"]
     if order_start is None or order_end is None:
-        st.warning("订单表已导入，但支付时间无法识别，暂不能计算经营利润。")
+        st.warning("订单表已导入，但支付时间无法识别，暂不能计算盈亏。")
         return
 
     st.markdown("**经营周期**")
@@ -1640,9 +1595,22 @@ def page_dashboard() -> None:
     else:
         st.warning(
             f"订单表日期与素材表日期不匹配。订单表：{order_start.date()} 至 {order_end.date()}；"
-            f"素材表：{material_text}。请在“数据导入 > 经营测算配置”里保存该订单周期对应的推广费用。"
+            f"素材表：{material_text}。请在这里录入该订单周期对应的推广费用。"
         )
+        manual_fee = st.number_input(
+            f"手动推广费用（对应订单周期：{order_start.date()} 至 {order_end.date()}）",
+            value=float(source["manual_fee"]),
+            min_value=0.0,
+            step=100.0,
+        )
+        if st.button("保存推广费并重新计算"):
+            set_setting("manual_ad_spend", manual_fee)
+            st.success("推广费已保存，盈亏计算会使用这个费用。")
+            st.rerun()
+        source["ad_spend"] = float(manual_fee)
+        source["ready"] = manual_fee > 0
         if not source["ready"]:
+            st.info("请输入推广费用后再查看完整盈亏结果。")
             st.stop()
 
     model = order_profit_model(orders, float(source["ad_spend"]), order_start, order_end)
@@ -1664,11 +1632,6 @@ def page_dashboard() -> None:
             ]
         )
         st.caption(f"素材表 1小时退款率参考：{material_refund:.1%}。这不是最终退货率，只用于素材风险预警。")
-
-        by_layer = df.groupby("layer", dropna=False).agg(素材数=("material_id", "count"), 消耗=("spend", "sum"), 净成交=("net_revenue", "sum"), 订单=("net_orders", "sum"), 估算利润=("estimated_profit", "sum")).reset_index()
-        by_layer["净ROI"] = by_layer["净成交"] / by_layer["消耗"].replace(0, pd.NA)
-        st.markdown("**素材分层汇总**")
-        st.dataframe(by_layer, width="stretch", hide_index=True)
 
 
 def page_materials() -> None:
@@ -1858,13 +1821,13 @@ def main() -> None:
     inject_global_style()
     st.title("抖音全域推广智能复盘与素材执行看板")
     st.caption("V0.1 日用版：Excel 导入、商品配置、素材分层、任务闭环、微信提醒、次日复验")
-    page = st.sidebar.radio("功能", ["数据导入", "商品配置", "经营看板", "素材分析", "任务看板", "微信提醒", "效果复验"])
+    page = st.sidebar.radio("功能", ["数据导入", "商品配置", "盈亏计算", "素材分析", "任务看板", "微信提醒", "效果复验"])
     if page == "数据导入":
         page_import()
     elif page == "商品配置":
         page_products()
-    elif page == "经营看板":
-        page_dashboard()
+    elif page == "盈亏计算":
+        page_profit()
     elif page == "素材分析":
         page_materials()
     elif page == "任务看板":
