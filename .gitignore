@@ -8,3 +8,9 @@ exports/*
 !.gitkeep
 !uploads/.gitkeep
 !exports/.gitkeep
+douyin_review.db
+logs/
+.venv/
+__pycache__/
+*.pyc
+.env
